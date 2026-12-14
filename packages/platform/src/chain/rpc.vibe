@@ -91,9 +91,14 @@ const Envelope = Schema.Struct({ id: Schema.Unknown, result: Schema.optionalKey(
 
 const WireError = Schema.Struct({ code: Schema.Number, message: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
 
-function retryAfterMillis(header: string | undefined) {
+const httpDate = /^(?:[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT|[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/u
+
+function retryAfterMillis(header: string | undefined, nowMs: number) {
   const value = header?.trim() ?? ""
-  return /^\d{1,9}$/u.test(value) ? Number(value) * 1_000 : undefined
+  if (/^\d{1,9}$/u.test(value)) return Number(value) * 1_000
+  if (!httpDate.test(value)) return undefined
+  const at = Date.parse(value)
+  return Number.isFinite(at) ? Math.max(0, at - nowMs) : undefined
 }
 
 effect function request(client: HttpClient.HttpClient, url: string, endpoint: number, method: string, params: ReadonlyArray<unknown>, options: RpcBounds, urls: ReadonlyArray<string>) {
@@ -107,7 +112,7 @@ effect function request(client: HttpClient.HttpClient, url: string, endpoint: nu
     return timeout(effect {
       const response = provideService(client.execute(outgoing), FetchHttpClient.RequestInit, { redirect: "manual" }) catch effect (error) => { throw unavailable(`transport failure: ${boundedMessage(error)}`) }
       if (response.status < 200 || response.status > 299) {
-        const delay = response.status === 429 ? retryAfterMillis(response.headers["retry-after"]) : undefined
+        const delay = response.status === 429 ? retryAfterMillis(response.headers["retry-after"], try Clock.currentTimeMillis) : undefined
         throw unavailable(`RPC HTTP failure: ${response.status}`, response.status, delay)
       }
       return boundedBytes(response, options.maxBytes, method) catch effect (error) => match (error) {

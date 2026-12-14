@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest"
+import { TestClock } from "effect/testing"
 import { Response } from "miniflare"
 import { RpcRefused, RpcUnavailable, jsonRpc } from "../src/chain/rpc.vibe"
 import { outbound } from "../src/http.vibe"
@@ -153,5 +154,29 @@ it.effect('jsonRpc scrubs query secrets, standalone paths, userinfo credentials,
       authLeaksHost: false,
       orderedMsg: "Rejected at <redacted> on <redacted>",
     },
+  ))
+})
+
+it.effect('jsonRpc reads a Retry-After HTTP-date as the requested delay (spec/settlement/keeperRpc.md, "Exact chain preflight on the selected endpoint precedes any keeper work")', () => effect {
+  effect function delayOf(header: string) {
+    const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) =>
+      succeed(HttpClientResponse.fromWeb(request, rpcResponse(null, 429, { "retry-after": header }))),
+    ))
+    provide http {
+      const rpc = try jsonRpc({ urls: Redacted.make(["https://rpc.example.com"]), timeoutMs: 5_000, maxBytes: 1024 * 1024 })
+      const answered = rpc.call("eth_blockNumber", [], Schema.String) catch (error) => (error instanceof RpcUnavailable ? (error.retryAfterMs ?? -1) : -2)
+      return typeof answered === "number" ? answered : -2
+    }
+  }
+
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+  try TestClock.setTime(now)
+  const dated = try delayOf(new Date(now + 3_000).toUTCString())
+  const past = try delayOf(new Date(now - 60_000).toUTCString())
+  const delta = try delayOf("2")
+  const garbage = try delayOf("soon")
+  try Effect.try(() => assert.deepStrictEqual(
+    { datedInRange: dated > 1_500 && dated <= 3_000, past, delta, garbage },
+    { datedInRange: true, past: 0, delta: 2_000, garbage: -1 },
   ))
 })
